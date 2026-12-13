@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+TARGET_MAX=1600
+JPEG_QUALITY=72
+JPEG_EXTENT_KB=0
+MAKE_WEBP=false   # 要就 true
+SRGB_PROFILE="/System/Library/ColorSync/Profiles/sRGB Profile.icc"
+
+usage() {
+  cat <<EOF
+用法：
+  img-compress [options]
+
+選項：
+  -a                    處理目前目錄下所有圖片
+  -f <filename>         只壓縮指定的單一圖片
+  -o                    保留原始格式（不強制轉成 JPG）
+  -sdr                  轉為 SDR / sRGB（預設轉 JPG，可搭配 -o）
+  -h, --help, -help     顯示此說明並離開
+
+說明：
+  必須指定 -a 或 -f 其中之一。
+  若未提供任何參數，會顯示此說明。
+  預設 PNG 轉成 JPG（透明處以白色填滿）；-o 可保留 PNG。
+  JPEG / HEIF 使用 macOS ImageIO，保留色彩與 iPhone HDR gain map。
+  圖片會原地覆寫；最長邊 1600 px，品質 72%。
+  副檔名改變時，自動更新目前目錄及子目錄的 .md / .mdx 本機連結並備份。
+  移除拍攝時間、GPS、相機型號、序號與作者等 metadata；僅保留顯示所需色彩 / HDR 資料。
+EOF
+}
+
+KEEP_ORIGINAL=false
+ONLY_FILE=""
+PROCESS_ALL=false
+SDR=false
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -sdr|--sdr)
+      SDR=true
+      shift
+      ;;
+    -h|--help|-help)
+      usage
+      exit 0
+      ;;
+    -o)
+      KEEP_ORIGINAL=true
+      shift
+      ;;
+    -a)
+      PROCESS_ALL=true
+      shift
+      ;;
+    -f)
+      [[ $# -ge 2 ]] || { echo "-f 需要檔名"; exit 1; }
+      ONLY_FILE="$2"
+      shift 2
+      ;;
+    *)
+      echo "未知參數：$1"
+      usage
+      exit 1
+      ;;
+  esac
+done
+
+if [[ "$PROCESS_ALL" == false && -z "$ONLY_FILE" ]]; then
+  usage
+  exit 0
+fi
+
+if [[ "$PROCESS_ALL" == true && -n "$ONLY_FILE" ]]; then
+  echo "不能同時使用 -a 與 -f"
+  exit 1
+fi
+
+if [[ "$SDR" == true ]]; then
+  command -v magick >/dev/null || { echo "需要 ImageMagick (magick)"; exit 1; }
+  command -v python3 >/dev/null || { echo "需要 python3 更新 Markdown 連結"; exit 1; }
+fi
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+command -v python3 >/dev/null || { echo "需要 python3 清理隱私 metadata"; exit 1; }
+command -v exiftool >/dev/null || { echo "需要 ExifTool (exiftool) 清理隱私 metadata"; exit 1; }
+
+lc() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+shopt -s nullglob nocaseglob
+
+if [[ "$PROCESS_ALL" == true ]]; then
+  files=( *.jpg *.jpeg *.png *.heic *.heif )
+else
+  if [[ ! -f "$ONLY_FILE" ]]; then
+    echo "指定的檔案不存在：$ONLY_FILE"
+    exit 1
+  fi
+  files=( "$ONLY_FILE" )
+fi
+
+if [ ${#files[@]} -eq 0 ]; then
+  echo "當前目錄沒有找到圖片"
+  exit 1
+fi
+
+if [[ "$SDR" == false ]]; then
+  for src in "${files[@]}"; do
+    case "$(lc "${src##*.}")" in
+      jpg|jpeg)
+        command -v magick >/dev/null || { echo "JPEG 壓縮需要 ImageMagick (magick)"; exit 1; }
+        command -v python3 >/dev/null || { echo "JPEG 壓縮需要 python3"; exit 1; }
+        ;;
+    esac
+  done
+  native_files=()
+  for src in "${files[@]}"; do
+    if [[ "$(lc "${src##*.}")" == png && "$KEEP_ORIGINAL" == false ]]; then
+      command -v magick >/dev/null || { echo "PNG 轉 JPG 需要 ImageMagick (magick)"; exit 1; }
+      command -v python3 >/dev/null || { echo "需要 python3 更新 Markdown 連結"; exit 1; }
+      [[ ! -e "${src%.*}.jpg" ]] || { echo "輸出已存在，停止以避免覆寫：${src%.*}.jpg"; exit 1; }
+    fi
+  done
+  for src in "${files[@]}"; do
+    if [[ "$(lc "${src##*.}")" != png || "$KEEP_ORIGINAL" == true ]]; then
+      native_files+=( "$src" )
+      continue
+    fi
+    output="${src%.*}.jpg"
+    temp_dir="$(mktemp -d "$(dirname -- "$src")/.img-compress.XXXXXX")"
+    trap 'rm -rf -- "$temp_dir"' EXIT
+    magick "$src" -auto-orient -background white -alpha remove -alpha off \
+      -resize "${TARGET_MAX}x${TARGET_MAX}>" -sampling-factor 4:2:0 \
+      -interlace JPEG -quality "$JPEG_QUALITY" "$temp_dir/output.jpg"
+    python3 "$script_dir/lib/img-compress-private.py" "$temp_dir/output.jpg"
+    mv -- "$temp_dir/output.jpg" "$output"
+    python3 "$script_dir/lib/img-compress-links.py" "$src" "$output"
+    rm -- "$src"
+    rm -rf -- "$temp_dir"
+    trap - EXIT
+    echo "壓縮完成（PNG → JPG）：$output"
+  done
+  if (( ${#native_files[@]} > 0 )); then
+    xcrun swift "$script_dir/lib/img-compress-hdr.swift" "$TARGET_MAX" "$JPEG_QUALITY" "${native_files[@]}"
+  fi
+  exit 0
+fi
+
+for src in "${files[@]}"; do
+  ext="${src##*.}"
+  ext_lc="$(lc "$ext")"
+  has_alpha=false
+  if [[ "$ext_lc" =~ png ]]; then
+    channels=$(magick identify -format "%[channels]" "$src" || echo "")
+    [[ "$channels" == *"a"* ]] && has_alpha=true
+  fi
+
+  if [[ "$KEEP_ORIGINAL" == true ]]; then
+    if [[ "$ext_lc" =~ jpe?g ]]; then
+      args=(
+        "$src"
+        -auto-orient
+        -profile "$SRGB_PROFILE"
+        -strip
+        +profile "exif"
+        -resize "${TARGET_MAX}x${TARGET_MAX}>"
+        -sampling-factor 4:2:0
+        -interlace JPEG
+        -quality "$JPEG_QUALITY"
+      )
+      if (( JPEG_EXTENT_KB > 0 )); then
+        args+=( -define "jpeg:extent=${JPEG_EXTENT_KB}kb" )
+      fi
+      magick "${args[@]}" "$src"
+      python3 "$script_dir/lib/img-compress-private.py" "$src"
+
+      if [[ "$MAKE_WEBP" == true ]]; then
+        magick "$src" -define webp:method=6 -quality 82 +profile "exif" "${src%.*}.webp"
+      fi
+    else
+      tmp_png="${src}.tmp.${ext_lc}"
+      magick "$src" -auto-orient -profile "$SRGB_PROFILE" -strip +profile "exif" \
+        -resize "${TARGET_MAX}x${TARGET_MAX}>" "$tmp_png"
+      python3 "$script_dir/lib/img-compress-private.py" "$tmp_png"
+      mv "$tmp_png" "$src"
+      if [[ "$MAKE_WEBP" == true ]]; then
+        magick "$src" -define webp:method=6 -quality 82 +profile "exif" "${src%.*}.webp"
+      fi
+    fi
+  else
+    # KEEP_ORIGINAL=false: all convert to jpg
+    tmp_jpg="${src%.*}.jpg"
+    if [[ "$src" != "$tmp_jpg" && -e "$tmp_jpg" ]]; then
+      echo "輸出已存在，停止以避免覆寫：$tmp_jpg"
+      exit 1
+    fi
+    args=(
+      "$src"
+      -auto-orient
+      -profile "$SRGB_PROFILE"
+      -strip
+      +profile "exif"
+      -resize "${TARGET_MAX}x${TARGET_MAX}>"
+      -sampling-factor 4:2:0
+      -interlace JPEG
+      -quality "$JPEG_QUALITY"
+    )
+    if (( JPEG_EXTENT_KB > 0 )); then
+      args+=( -define "jpeg:extent=${JPEG_EXTENT_KB}kb" )
+    fi
+    magick "${args[@]}" "$tmp_jpg"
+    python3 "$script_dir/lib/img-compress-private.py" "$tmp_jpg"
+
+    if [[ "$MAKE_WEBP" == true ]]; then
+      magick "$tmp_jpg" -define webp:method=6 -quality 82 +profile "exif" "${tmp_jpg%.*}.webp"
+    fi
+
+    if [[ "$src" != "$tmp_jpg" ]]; then
+      python3 "$script_dir/lib/img-compress-links.py" "$src" "$tmp_jpg"
+      rm -f "$src"
+    fi
+  fi
+done
+
+if [[ "$KEEP_ORIGINAL" == true ]]; then
+  echo "全部圖片壓縮完成（保留原始格式）"
+else
+  echo "全部圖片壓縮完成（已全部轉為 JPG）"
+fi
