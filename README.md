@@ -28,17 +28,25 @@ python3 -B -m unittest -v
 
 ## 使用方式
 
-先在終端機進入**文章所在的資料夾**，再用完整路徑執行。以下指令各自獨立。
+壓縮時先選 **`-f`（單張）或 `-a`（整個資料夾的第一層）**，兩者不能同時使用。再依需要加上 `-o`、`-sdr`，也可以兩個都加。
+
+依照上面的安裝方式，先在終端機進入**文章所在的資料夾**，再執行以下指令，讓這個終端機可以直接使用 `img-compress`。
 
 ```sh
-tool="$HOME/.local/share/img-compress/img-compress"
-
-"$tool" -f "images/封面 01.heic"   # 單張照片
-"$tool" -f "images/插圖.png" -o    # 保留 PNG 和透明背景
-"$tool" -a                         # 目前這一層的所有支援圖片
-"$tool" -f photo.heic -sdr         # 轉成 SDR / sRGB JPG
-"$tool" -f photo.heic -sdr -o      # 轉成 SDR / sRGB，保留格式
+export PATH="$HOME/.local/share/img-compress:$PATH"
 ```
+
+| 參數 | 用途 | 指令範例 |
+| --- | --- | --- |
+| `-f <檔案路徑>` | 只壓縮指定的一張圖。路徑含空格時請加引號 | `img-compress -f "images/封面 01.heic"` |
+| `-a` | 壓縮目前資料夾裡所有 JPG、JPEG、PNG、HEIC、HEIF 圖片，不含子資料夾 | `img-compress -a` |
+| `-o` | 保留原始格式，例如讓 PNG 保留透明背景。**仍會覆寫原圖** | `img-compress -f logo.png -o` |
+| `-sdr`、`--sdr` | 轉為 SDR / sRGB，預設輸出 JPG。搭配 `-o` 可保留原始格式 | `img-compress -f photo.heic -sdr` |
+| `-h`、`--help`、`-help` | 顯示使用說明，不處理圖片 | `img-compress --help` |
+
+例如，`img-compress -a -o` 會壓縮目前資料夾的圖片，讓每張圖維持原格式。`img-compress -f photo.heic -sdr -o` 則只處理 `photo.heic`，轉成 SDR 後仍存為 HEIC。
+
+### 預設輸出格式
 
 | 來源 | 預設處理 |
 | --- | --- |
@@ -50,5 +58,5 @@ tool="$HOME/.local/share/img-compress/img-compress"
 - 預設 JPEG / HEIF 流程會驗證可辨識的 HDR gain map 和解碼亮度範圍。驗證失敗會保留該張原圖。`-sdr` 不保留 HDR。
 - 清理目標包含 GPS、拍攝時間、相機型號、作者和註解。檔名與照片內容仍可能透露個人資訊。
 - `-a` 不進入子目錄。副檔名改變時，腳本會從**執行指令的目錄**往下搜尋 `.md`、`.mdx`，更新能以相對路徑解析到該圖的 Markdown 連結、HTML/JSX `src` 和 Obsidian 嵌入，並留下 `.bak-時間戳記` 備份。遠端網址與絕對路徑不會更新。
-- 例如文章為 `index.md`，圖片為 `images/cover.png`，請在 `index.md` 那層執行 `"$tool" -f images/cover.png`。從 `images/` 執行就找不到上層文章。
+- 例如文章為 `index.md`，圖片為 `images/cover.png`，請在 `index.md` 那層執行 `img-compress -f images/cover.png`。從 `images/` 執行就找不到上層文章。
 - 遇到同名 JPG 會停止。批次中已完成的變更不會自動還原。
